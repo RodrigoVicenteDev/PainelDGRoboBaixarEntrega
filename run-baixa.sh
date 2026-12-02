@@ -18,10 +18,20 @@ mkdir -p "$LOG_DIR"
 LOG="$LOG_DIR/run_baixa_$(date +%F).log"
 LOCK_FILE="/tmp/robo-baixa-comprovante.lock"
 
+# O SSW recusa navegador headless (403 Forbidden): o robô roda com HEADLESS=0 (.env) e, no
+# servidor (sem DISPLAY), dentro de um Xvfb — igual ao run-pendentes.sh do complementar.
+NODE_BIN="$(command -v node)"
+if [ -z "$DISPLAY" ] && command -v xvfb-run >/dev/null 2>&1; then
+  RODAR=(xvfb-run -a -s "-screen 0 1366x768x24" "$NODE_BIN")
+else
+  RODAR=("$NODE_BIN")
+fi
+
 {
   echo "[$(date)] 🔐 Tentando adquirir lock..."
   flock -n 200 || { echo "[$(date)] ⛔ Já há uma execução em andamento. Abortando."; exit 0; }
-  echo "[$(date)] ✅ Lock adquirido. Iniciando robô de baixa..."
-  node index.js
-  echo "[$(date)] ✅ Robô finalizado (código $?)."
+  echo "[$(date)] ✅ Lock adquirido. Iniciando robô de baixa (HEADLESS=${HEADLESS:-1}, ${RODAR[0]})..."
+  "${RODAR[@]}" index.js
+  CODIGO=$?
+  echo "[$(date)] Robô finalizado (código $CODIGO)."
 } 200>"$LOCK_FILE" >> "$LOG" 2>&1
