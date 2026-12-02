@@ -142,12 +142,14 @@ async function recuperar(context) {
 async function processarCtrc(context, unidade, it, salvar) {
   // ---- 1) 038: baixa ----
   const st = statusDe(it.baixa);
+  let baixouAgora = false; // 038 feita NESTA rodada → a 040 roda sempre (uma baixa, uma capa)
   if (st !== "ok" && st !== "indefinido") {
     try {
       await prepararUnidade(context, unidade);
       const dig = await abrir038(context, unidade);
       const r = await baixarCtrc(context, dig, { ...it, ctrc: it._ctrc });
       marcar(it, "baixa", r.status, r.mensagem);
+      baixouAgora = r.status === "ok";
       console.log(`${r.status === "ok" ? "✅" : "❌"} 038 ${it.ctrc}: ${r.mensagem}`);
     } catch (e) {
       marcar(it, "baixa", "erro", `Robô: ${e.message}`);
@@ -191,11 +193,19 @@ async function processarCtrc(context, unidade, it, salvar) {
     salvar();
   }
 
-  // ---- 3) 040: capa "Gerar meus" desta baixa ----
-  if (statusDe(it.capa) === "ok") return;
+  // ---- 3) 040: capa "Gerar meus" desta baixa, NA MESMA UNIDADE da baixa ----
+  // Uma baixa, uma capa: se a 038 saiu nesta rodada a 040 roda sempre (não confia no "capa ok"
+  // que o back mandar). Período = hoje a hoje; sem capa gerada ou unidade diferente = erro.
+  if (statusDe(it.capa) === "ok" && !baixouAgora) return;
   try {
     await prepararUnidade(context, unidade);
-    await capaComprovante040.executar({ context, menuPage: await recoverMenuPage(context) });
+    await capaComprovante040.executar({
+      context,
+      menuPage: await recoverMenuPage(context),
+      unidade,
+      periodoSoHoje: true,
+      exigirCapa: true,
+    });
     marcar(it, "capa", "ok", `Capa gerada em ${unidade}.`);
     console.log(`✅ 040 ${it.ctrc}: capa gerada em ${unidade}.`);
   } catch (e) {
