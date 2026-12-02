@@ -1,3 +1,4 @@
+const fs = require("fs");
 const {
   sleep,
   debugFrames,
@@ -23,35 +24,52 @@ async function loginDireto(page) {
     throw new Error("SSW_LOGIN_DIRETO=1 mas faltam no .env: SITE_DOMINIO, SITE_CPF, SITE_USER, SITE_PASS");
   }
 
-  console.log("1) Abrindo login SSW (login direto, sem sessão compartilhada)...");
-  await page.goto(LOGIN_URL, { waitUntil: "domcontentloaded" });
+  try {
+    console.log("1) Abrindo login SSW (login direto, sem sessão compartilhada)...");
+    const resp = await page.goto(LOGIN_URL, { waitUntil: "domcontentloaded" });
+    const ipVisto = await page.locator("#cablnk").innerText({ timeout: 5000 }).catch(() => "?");
+    console.log(`   HTTP ${resp ? resp.status() : "?"} · SSW vê o ${ipVisto.replace(/\s+/g, " ").trim()}`);
 
-  console.log("2) Preenchendo login SSW...");
-  await page.locator('input[id="1"]').fill(SITE_DOMINIO);
-  await page.locator('input[id="2"]').fill(SITE_CPF);
-  await page.locator('input[id="3"]').fill(SITE_USER);
-  await page.locator('input[id="4"]').fill(SITE_PASS);
+    // Login do SSW (ssw0422, versão 23/11/26): f1 domínio, f2 CPF, f3 usuário, f4 senha,
+    // f5 = código SMS (escondido até o SSW pedir), ► = a#6 (antes era a#5), #recap = reCAPTCHA.
+    console.log("2) Preenchendo login SSW...");
+    await page.locator('input[id="1"]').fill(SITE_DOMINIO, { timeout: 15000 });
+    await page.locator('input[id="2"]').fill(SITE_CPF);
+    await page.locator('input[id="3"]').fill(SITE_USER);
+    await page.locator('input[id="4"]').fill(SITE_PASS);
 
-  console.log("3) Clicando entrar...");
-  await page.locator('a[id="5"]').click();
-  await page.waitForLoadState("domcontentloaded").catch(() => {});
-  await page.waitForLoadState("networkidle", { timeout: 10000 }).catch(() => {});
+    console.log("3) Clicando entrar...");
+    await page.locator('a[id="6"]').click();
 
-  const erroLogin = await page.locator("div#errormsglabel").innerText().catch(() => "");
-  if (erroLogin && !page.url().includes("/bin/menu01")) {
-    throw new Error(`Login SSW falhou: ${erroLogin.replace(/\s+/g, " ").trim()}`);
+    // Depois do ►: ou vai p/ o menu, ou o SSW pede SMS / reCAPTCHA / mostra erro na mesma tela.
+    for (let i = 0; i < 40; i++) {
+      if (page.url().includes("/bin/menu01") && (await findFrameWithSelector(page, 'input[name="f3"]'))) break;
+
+      const erro = (await page.locator("#errormsglabel").innerText().catch(() => "")).replace(/\s+/g, " ").trim();
+      if (erro && (await page.locator("#errormsg").isVisible().catch(() => false)))
+        throw new Error(`Login SSW falhou: ${erro}`);
+      if (await page.locator('input[id="5"]').isVisible().catch(() => false))
+        throw new Error("SSW pediu o CÓDIGO POR SMS: o IP do servidor não está liberado (fazer o login com SMS pelo túnel).");
+      if ((await page.locator("#recap iframe").count().catch(() => 0)) > 0)
+        throw new Error("SSW pediu reCAPTCHA: o IP do servidor não está liberado.");
+
+      await page.waitForTimeout(500);
+    }
+
+    const menuFrame = await waitForFrameWithSelector(page, 'input[name="f3"]', 5000);
+    if (!page.url().includes("/bin/menu01") || !menuFrame)
+      throw new Error(`Login SSW não abriu o menu. URL atual: ${page.url()}`);
+
+    await page.locator("text=Aguarde").first().waitFor({ state: "hidden", timeout: 30000 }).catch(() => {});
+    console.log("4) Logado no SSW (login direto). URL:", page.url());
+  } catch (e) {
+    // Sempre salva (não só com DEBUG): print + HTML mostram o que o SSW pôs na tela.
+    fs.mkdirSync("debug", { recursive: true });
+    await page.screenshot({ path: "debug/falha_login_ssw.png", fullPage: true }).catch(() => {});
+    fs.writeFileSync("debug/falha_login_ssw.html", await page.content().catch(() => ""), "utf8");
+    console.error("   Print e HTML da tela: debug/falha_login_ssw.png / .html");
+    throw e;
   }
-
-  const menuFrame = await waitForFrameWithSelector(page, 'input[name="f3"]', 15000);
-  if (!page.url().includes("/bin/menu01") || !menuFrame) {
-    debugFrames(page, "(login sem menu)");
-    // Sempre salva (não só com DEBUG): é o print que mostra se o SSW pediu captcha/SMS.
-    await page.screenshot({ path: "debug/falha_login_ssw_sem_menu.png", fullPage: true }).catch(() => {});
-    throw new Error(`Login SSW não abriu o menu (captcha/SMS? ver debug/falha_login_ssw_sem_menu.png). URL atual: ${page.url()}`);
-  }
-
-  await page.locator("text=Aguarde").first().waitFor({ state: "hidden", timeout: 30000 }).catch(() => {});
-  console.log("4) Logado no SSW (login direto). URL:", page.url());
 }
 
 async function loginSSW(page) {
